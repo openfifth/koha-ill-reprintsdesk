@@ -1,7 +1,7 @@
 use Modern::Perl;
 
 use Test::NoWarnings;
-use Test::More tests => 3;
+use Test::More tests => 4;
 use Test::Mojo;
 use Test::MockModule;
 
@@ -319,6 +319,138 @@ subtest '_is_opac_immediately_available() tests' => sub {
         Koha::Plugin::Com::PTFSEurope::ReprintsDesk::Api::_is_opac_immediately_available( $request->id + 1 ), 0,
         'Request not found'
     );
+
+    $schema->storage->txn_rollback;
+};
+
+subtest 'PlaceOrder2() deliveryprofile tests' => sub {
+
+    plan tests => 4;
+
+    $schema->storage->txn_begin;
+
+    my $librarian = $builder->build_object(
+        {
+            class => 'Koha::Patrons',
+            value => { flags => 1 }
+        }
+    );
+    my $password = 'thePassword123';
+    $librarian->set_password( { password => $password, skip_validation => 1 } );
+    my $userid = $librarian->userid;
+
+    my $use_borrower_details;
+    my $plugin_mock = Test::MockModule->new('Koha::Plugin::Com::PTFSEurope::ReprintsDesk');
+    $plugin_mock->mock(
+        'retrieve_data',
+        sub {
+            my ( $self, $param ) = @_;
+            return 1 unless $param eq 'reprintsdesk_config';
+            return JSON::encode_json(
+                {
+                    useremail            => 'library@example.org', userfirstname => 'Library',
+                    userlastname         => 'Staff',               billingreference => '123456',
+                    firstname            => 'Library',             lastname => 'Fallback',
+                    address1             => 'Library address',     city => 'Library city',
+                    zip                  => 'LIB ZIP',             phone => '000',
+                    email                => 'fallback@example.org', statename => 'London',
+                    countrycode          => 'GB',                  ordertypeid => '4',
+                    deliverymethodid     => '5',                   processinginstructions => '1:2',
+                    use_borrower_details => $use_borrower_details,
+                }
+            );
+        }
+    );
+
+    my $sent;
+    my $api_mock = Test::MockModule->new('Koha::Plugin::Com::PTFSEurope::ReprintsDesk::Api');
+    $api_mock->mock( '_build_client', sub { return sub { } } );
+    $api_mock->mock(
+        '_make_request',
+        sub {
+            my ( $client, $req ) = @_;
+            $sent = $req->{xmlNode};
+            return { result => {}, errors => [] };
+        }
+    );
+
+    my $place_order = sub {
+        my ($request) = @_;
+        $sent = undef;
+        $t->post_ok(
+            "//$userid:$password@/api/v1/contrib/reprintsdesk/placeorder2" => json => {
+                illrequest_id   => $request->id,
+                orderdetail     => { doi => '10.1016/j.brachy.2014.11.007' },
+                deliveryprofile => {
+                    firstname   => 'Patron',
+                    lastname    => 'Surname',
+                    address1    => '',
+                    city        => 'Patron city',
+                    zip         => 'PAT ZIP',
+                    countrycode => 'GB',
+                    phone       => '111',
+                    email       => 'patron@example.org',
+                }
+            }
+        )->status_is(200);
+        return {
+            map { $_ => $sent->findvalue("order/deliveryprofile/$_") }
+                qw( firstname lastname address1 city zip phone email )
+        };
+    };
+
+    my $library_details = {
+        firstname => 'Library',      lastname => 'Fallback', address1 => 'Library address',
+        city      => 'Library city', zip      => 'LIB ZIP',  phone    => '000',
+        email     => 'fallback@example.org',
+    };
+    my $patron_details = {
+        firstname => 'Patron',      lastname => 'Surname', address1 => 'Library address',
+        city      => 'Patron city', zip      => 'PAT ZIP', phone    => '111',
+        email     => 'patron@example.org',
+    };
+
+    my $opac_request = $builder->build_sample_ill_request( { backend => 'ReprintsDesk', source => 'opac' } );
+    my $staff_request =
+        $builder->build_sample_ill_request( { backend => 'ReprintsDesk', source => 'intranet' } );
+    $staff_request->add_or_update_attributes( { immediately_available => 1 } );
+
+    subtest "'opac_immediately_available'" => sub {
+        plan tests => 9;
+
+        $use_borrower_details = 'opac_immediately_available';
+
+        is_deeply( $place_order->($opac_request), $library_details, 'OPAC request not immediately available' );
+
+        $opac_request->add_or_update_attributes( { immediately_available => 1 } );
+        is_deeply(
+            $place_order->($opac_request), $patron_details,
+            'OPAC request immediately available, missing address1 from config'
+        );
+
+        is_deeply( $place_order->($staff_request), $library_details, 'Staff request immediately available' );
+    };
+
+    subtest "Always (1)" => sub {
+        plan tests => 3;
+
+        $use_borrower_details = 1;
+        is_deeply( $place_order->($staff_request), $patron_details, 'Staff request' );
+    };
+
+    subtest "Never (0)" => sub {
+        plan tests => 3;
+
+        $use_borrower_details = 0;
+        is_deeply( $place_order->($opac_request), $library_details, 'OPAC request immediately available' );
+    };
+
+    subtest "Not set" => sub {
+        plan tests => 3;
+
+        $use_borrower_details = undef;
+        is_deeply( $place_order->($opac_request), $library_details, 'OPAC request immediately available' );
+    };
 
     $schema->storage->txn_rollback;
 };
