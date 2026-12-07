@@ -129,6 +129,7 @@ sub get_status_from_rpdesk_status {
 
     my $statuses = {
         'Order Complete'        => 'COMP',
+        'Order Cancelled'       => 'CANCREQ',
         'Citation Verification' => 'CIT',
         'Sourcing'              => 'SOURCE'
     };
