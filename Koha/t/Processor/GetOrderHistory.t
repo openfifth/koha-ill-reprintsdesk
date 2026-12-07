@@ -1,7 +1,7 @@
 use Modern::Perl;
 
 # use Test::NoWarnings;
-use Test::More tests => 1;
+use Test::More tests => 2;
 use Test::MockModule;
 use Test::Exception;
 
@@ -93,4 +93,13 @@ subtest 'run() tests' => sub {
 
     };
     $schema->storage->txn_rollback;
+};
+
+subtest 'get_status_from_rpdesk_status() tests' => sub {
+    plan tests => 2;
+
+    my $processor = Koha::Plugin::Com::PTFSEurope::ReprintsDesk::Processor::GetOrderHistory->new;
+
+    is( $processor->get_status_from_rpdesk_status('Order Cancelled'), 'CANCREQ', 'Order Cancelled maps to CANCREQ' );
+    is( $processor->get_status_from_rpdesk_status('Unknown status'),  'OTHER',   'Unknown status maps to OTHER' );
 };
